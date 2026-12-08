@@ -1,0 +1,18 @@
+crates/syntra-runtime/src/host.rs
+  h_f99191657c0a7f 105-118,1330,1340,1348,1353,1355-1374,1420-1426,1908-1990,3133-3181
+crates/syntra-runtime/src/host_terminal.rs
+  h_f99191657c0a7f 200-203,231,233-242,250,558-561,673,797-802,971-996,1026-1029,1098,1112-1116,1121-1192
+crates/syntra-runtime/src/host_terminal_outcome_tests.rs
+  h_f99191657c0a7f 44,88
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b02f09e85246397e2580e2ace2e8a8d1b33f0154",
+  "prompts": {},
+  "humans": {
+    "h_f99191657c0a7f": {
+      "author": "oscarlaw <oscarlaw2010@gmail.com>"
+    }
+  }
+}
