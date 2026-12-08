@@ -32,7 +32,7 @@ pub struct TerminalMethod {
 pub struct TcpRequestPolicy {
     /// Exact outer method names whose opaque payload may select a shorter cap.
     pub budget_methods: Vec<String>,
-    /// Returning only. Ordinary calls still need a matching host method rule.
+    /// Returning only. Terminal and ordinary calls still need host authorization.
     pub terminal_methods: Vec<TerminalMethod>,
 }
 
@@ -43,6 +43,9 @@ pub enum TerminalDecision {
     PassThrough,
     /// Reject this call; the ordinary handler will not run.
     Reject,
+    /// Reject this call with a registered nonzero Syntra error code; the
+    /// ordinary handler will not run. Invalid codes fail the RPC as INTERNAL.
+    Error { code: i32, message: String },
     /// Bind this authority data to the initiating request. Only commit may mutate.
     Retire {
         expected_revision: u64,
@@ -327,6 +330,5 @@ impl terminal::Authority for ForeignAuthority {
     }
 }
 
-/// Fixed worker wait for the pure classifier; the runtime also enforces the
-/// earlier request deadline. Never consume the full ordinary RPC timeout here.
+/// Fixed wait for pure local request-cap classification, clamped to the RPC deadline.
 pub(super) const CLASSIFIER_WAIT: Duration = Duration::from_millis(25);

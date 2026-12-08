@@ -463,14 +463,15 @@ It uses procedural macros with UniFFI pinned to `=0.31.0`. Default features rema
 be combined with `uniffi`. The released `syntra-ffi-v1.0.0-rc.9` tag remains
 C-only and does not include this feature.
 
-The adapter exposes a native-only encrypted TCP host and client. The ordinary
-`listen_tcp` uses static RPC rules keyed by principal, channel mode, and method;
-unmatched requests are denied.
+The adapter exposes a native-only encrypted TCP host and client. Both
+`listen_tcp` and `listen_tcp_with_request_policy` use static RPC rules keyed by
+principal, channel mode, and method; unmatched requests are denied. These
+listeners still use `HostCallbacks::lookup_key` for Returning key lookup and
+reject empty hello credentials and the `anonymous` principal.
 
 [Host callbacks](crates/syntra-ffi/src/uniffi_api/host.rs) can run concurrently.
-`lookup_key`, `admit`, and `handle`, along with the four
-[request-policy callbacks](crates/syntra-ffi/src/uniffi_api/request_policy.rs)
-(`request_cap`, `prepare_terminal`, `observe_terminal`, and `commit_terminal`),
+`lookup_key`, `admit`, `handle`, the three `HostPolicyCallbacks` methods, and
+all [request-policy callbacks](crates/syntra-ffi/src/uniffi_api/request_policy.rs)
 receive a `WorkContext` and must use it to honor deadlines and cancellation
 cooperatively.
 
@@ -483,12 +484,12 @@ that has already started.
 No callback may wait on blocking transport calls or leave work running after
 it returns.
 
-`listen_tcp_with_request_policy` adds two opt-in hooks without changing the
-existing listener or the wire format. A read-only classifier may shorten the
-deadline for a configured method. Its wait is bounded to 25 ms or the earlier
-RPC cutoff; it must not wait on network or storage. The returned cap applies
-from receipt of the complete frame, not from the callback. Failure denies the
-call rather than dispatching it under a longer deadline.
+`listen_tcp_with_request_policy` and `listen_tcp_with_host_policy` support
+optional request caps and terminal methods. A read-only `request_cap` callback
+may shorten the deadline for a configured method. Its wait is bounded to 25 ms
+or the earlier RPC cutoff; it must not wait on network or storage. The returned
+cap applies from receipt of the complete frame, not from the callback. Failure
+denies the call rather than dispatching it under a longer deadline.
 
 For configured Returning calls, a read-only callback can request retirement
 with an expected authority revision. The native coordinator reserves the reply
@@ -500,8 +501,91 @@ binding validity, expiry and revocation. Successful local writing does not prove
 peer receipt. A timeout does not prove rollback, and shutdown continues to own
 foreign work even after the transport stops waiting.
 
-This listener does not add live remote per-request authorization before dispatch.
-It does not change the C frame-pump ABI or add WASM support.
+#### Accepted peers and live host policy
+
+Opt in with `listen_tcp_with_host_policy`, which takes `TcpHostLimits` and
+`HostPolicyCallbacks` in addition to the host and request-policy callbacks.
+This listener ignores `TcpHostConfig.method_rules`; there is no static fallback.
+Request caps and Returning-only terminal methods are still optional: leave both
+lists in `TcpRequestPolicy` empty to disable them.
+
+`TcpHostLimits` configures explicit listener bounds (zero selects the default
+for each field): `max_callbacks` (`16..=1024`, default `64`) for admission,
+authorization, and RPC concurrency; `max_concurrent_rpcs` (`16..=1024`, default
+`32`); `default_rpc_timeout_ms` and `max_rpc_timeout_ms` (`1..=120_000`,
+defaults `30_000` and `120_000`); `writer_capacity` (`1..=1024`, default
+`256`); `authorize_timeout_ms` (`1..=5000`, default `250`);
+`terminal_read_timeout_ms` (`100..=1000`, default `250`); and
+`idle_freshness_ms` (`terminal_read_timeout_ms..=30_000`, default
+`terminal_read_timeout_ms`). `TcpHostConfig.max_connections` accepts
+`1..=100_000`.
+
+- `accept_peer` receives a `TcpPeer` on a dedicated fast pool before the host
+  reads any handshake bytes, isolated from slower admission callbacks. Only a
+  timely `true` allows the handshake to proceed. The handle's
+  `remote_address()` is the numeric IP and port the OS reported at TCP accept.
+  Its `peer_id()` identifies one socket generation on this listener. Neither
+  value proves identity, and `TcpHost::peer_ids()` still lists only ready, live
+  peers. Socket admission uses the same `attempt_timeout_ms` budget as the
+  handshake through Ready.
+- Returning key lookup uses `lookup_peer_key` instead of `lookup_key` and gets
+  the same `TcpPeer`. The scope, key ID, handle, and epoch in `KeyLookup` are
+  unverified routing inputs before proof. Use them to select or reject a key,
+  never to bind a principal or run application effects.
+- After channel proof, `HostCallbacks::admit` receives the explicit encrypted
+  hello credential, even when empty. The application must decide whether to
+  accept it and return a valid principal; Rust does not infer one from the
+  channel. Only Bootstrap accepts an explicit `anonymous` return. For Returning,
+  the same empty bytes are admitted only after `lookup_peer_key` routing,
+  channel proof, and `binding_active` succeed; hosts moving from the static
+  listeners that relied on early rejection must reject empty credentials in
+  `admit` themselves. This does not prove enrollment or authorize any RPC.
+- `on_peer_closed(peer_id)` runs once for every peer where `accept_peer`
+  returned `true`, after carrier, runtime, and peer callback teardown and before
+  `TcpPeer::wait_closed` or `TcpHost::close` completes. Sockets rejected by
+  `accept_peer` never invoke `on_peer_closed`.
+
+`HostPolicyCallbacks::authorize` checks the bound peer and canonical method for
+each eligible application RPC before request-cap classification or dispatch.
+The host waits at most `authorize_timeout_ms` (default `250 ms`) or the
+remaining RPC budget, whichever is less. Capacity is bounded by `max_callbacks`,
+with at most one unresolved authorization per peer. Only a timely `Allow` can
+proceed to normal runtime admission; a timeout, callback error, or unavailable
+capacity never permits dispatch.
+
+`Deny` rejects only the call. `Withdraw` cancels that exact peer even if the
+authorization wait has already timed out. Returning binding-validity checks
+still apply, with idle refresh spaced by `idle_freshness_ms / 2` and terminal
+reservation/commit reads strictly bounded by `terminal_read_timeout_ms`.
+`PrepareTerminal` may also return `TerminalDecision::Error { code, message }`
+with a registered nonzero Syntra code to reject a terminal call without
+invoking `handle`.
+
+`TcpHost::try_notify(peer_id, payload)` enqueues a notification without
+blocking or entering the async executor, returning `ResourceExhausted` when the
+writer queue is full and `Closed` once closing or fenced. `WorkContext::observe_cancel`
+accepts a `CancelObserver` that fires once on context cancellation or expiry
+(returning `None` if already cancelled); cancel or drop the returned
+`CancelRegistration` once work completes.
+
+`TcpPeer::cancel()` signals abort for that exact generation, including before
+Ready, without waiting. Outside callbacks, `TcpPeer::wait_closed(timeout_ms)`
+waits for carrier and runtime teardown, foreign callback workers, and
+`on_peer_closed` to be joined, without cancelling the peer. A timeout returns
+`ShutdownIncomplete`; retry the wait on the same handle. Dropping the peer
+handle does not cancel the socket.
+
+Rust owns the listener, accepted sockets, and callback work, including peers
+that never reach Ready. A timeout or cancellation cannot forcibly stop a
+callback already running. The peer still counts against the listener limit
+until teardown completes. Keep the `TcpHost` and call `close(timeout_ms)`
+outside callbacks to stop accepting and join every peer. Retry on
+`ShutdownIncomplete`; dropping the host signals stop but does not confirm join.
+
+This is a host-side UniFFI API. It changes no wire messages or peer options,
+does not change the C frame-pump ABI, and adds no WASM support.
+
+#### Go smoke tests
 
 The [Go smoke workflow](.github/workflows/uniffi-go.yml) generates one Go/header
 pair and tests it against separate Linux amd64 and arm64 static archives. The
