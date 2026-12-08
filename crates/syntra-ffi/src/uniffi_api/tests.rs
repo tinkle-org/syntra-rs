@@ -22,6 +22,8 @@ use super::{
     CallbackError, Cancellation, ChannelMode, TransportError,
 };
 
+mod host_lifecycle;
+
 const ECHO: &str = "/fixture.Transport/Echo";
 const FAIL: &str = "/fixture.Transport/Fail";
 const WITHDRAW: &str = "/fixture.Transport/Withdraw";

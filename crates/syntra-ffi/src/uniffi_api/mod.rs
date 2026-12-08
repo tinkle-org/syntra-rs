@@ -175,20 +175,34 @@ fn secret(bytes: Vec<u8>) -> Result<secure_channel::Secret32, TransportError> {
     Ok(secure_channel::Secret32::from_borrowed(key))
 }
 
+fn executor() -> Result<&'static Runtime, TransportError> {
+    static EXECUTOR: OnceLock<Result<Runtime, TransportError>> = OnceLock::new();
+    EXECUTOR
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                // A single host-policy listener can cap callback_slots at 1024;
+                // headroom to 2048 lets multiple listeners and unthrottled
+                // revocation, terminal observe/commit, binding_active, and
+                // on_peer_closed jobs run without starving behind full handlers.
+                .max_blocking_threads(2048)
+                .build()
+                .map_err(|_| TransportError::Internal)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+pub(super) fn executor_handle() -> Result<Handle, TransportError> {
+    executor().map(|rt| rt.handle().clone())
+}
+
 fn blocking<T>(work: impl Future<Output = Result<T, TransportError>>) -> Result<T, TransportError> {
     // In particular, do not let a callback synchronously wait on its own owner.
     if Handle::try_current().is_ok() {
         return Err(TransportError::InvalidArgument);
     }
-    static EXECUTOR: OnceLock<Result<Runtime, TransportError>> = OnceLock::new();
-    let executor = EXECUTOR.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .max_blocking_threads(64)
-            .build()
-            .map_err(|_| TransportError::Internal)
-    });
-    executor.as_ref().map_err(Clone::clone)?.block_on(work)
+    executor()?.block_on(work)
 }
 
 fn elapsed_wait(ms: u32, max: Duration) -> Result<Duration, TransportError> {

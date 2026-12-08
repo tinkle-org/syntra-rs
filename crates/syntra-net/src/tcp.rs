@@ -5,6 +5,7 @@ use crate::stream::EstablishmentIo;
 pub use pump::{AuthenticatorFactory, ClientHandle, Error, HostHandle, Limits};
 use std::{
     io::{self, IoSlice},
+    net::SocketAddr,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -205,6 +206,52 @@ pub async fn accept_stream_with_budget<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    accept_stream_inner(stream, security, factory, handler, config, (budget, None)).await
+}
+
+/// Retain the pre-ready runtime for joined cleanup if inline establishment is
+/// cancelled. `live` is a local, nonblocking gate checked at each raw I/O poll,
+/// including Ready and terminal output. The caller must also wake/stop its owner.
+#[doc(hidden)]
+pub async fn accept_stream_owned<S>(
+    stream: S,
+    security: &ServerConfig,
+    factory: Arc<dyn AuthenticatorFactory>,
+    handler: Arc<dyn Handler>,
+    config: (ConnectionConfig, Limits),
+    setup: (pump::EstablishmentBudget, Arc<pump::AcceptOwner>),
+    live: Arc<dyn Fn() -> bool + Send + Sync>,
+) -> Result<HostHandle, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut budget, owner) = setup;
+    Arc::get_mut(&mut budget.io)
+        .ok_or(Error::Configuration)?
+        .live = Some(live);
+    accept_stream_inner(
+        stream,
+        security,
+        factory,
+        handler,
+        config,
+        (budget, Some(owner)),
+    )
+    .await
+}
+
+async fn accept_stream_inner<S>(
+    stream: S,
+    security: &ServerConfig,
+    factory: Arc<dyn AuthenticatorFactory>,
+    handler: Arc<dyn Handler>,
+    config: (ConnectionConfig, Limits),
+    setup: (pump::EstablishmentBudget, Option<Arc<pump::AcceptOwner>>),
+) -> Result<HostHandle, Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (budget, owner) = setup;
     let (runtime, limits) = config;
     limits.validate(&runtime)?;
     if security.carrier != Carrier::Tcp {
@@ -222,7 +269,7 @@ where
         factory,
         handler,
         (runtime, limits),
-        budget,
+        (budget, owner),
     )
     .await
 }
@@ -379,10 +426,11 @@ impl Listener {
             .acquire_owned()
             .await
             .map_err(|_| Error::Closed)?;
-        let (socket, _) = raw_socket.await.map_err(AcceptError::socket_accept)?;
+        let (socket, remote_addr) = raw_socket.await.map_err(AcceptError::socket_accept)?;
         configure(&socket).map_err(AcceptError::Retryable)?;
         Ok(AdmittedStream {
             socket,
+            remote_addr,
             _permit: permit,
         })
     }
@@ -410,7 +458,14 @@ impl Listener {
 /// permit cannot be forged or detached from its socket.
 pub struct AdmittedStream {
     socket: tokio::net::TcpStream,
+    remote_addr: SocketAddr,
     _permit: tokio::sync::OwnedSemaphorePermit,
+}
+impl AdmittedStream {
+    /// The OS-observed peer address from TCP accept, not a protocol identity.
+    pub fn remote_addr(&self) -> SocketAddr {
+        self.remote_addr
+    }
 }
 impl AsyncRead for AdmittedStream {
     fn poll_read(
