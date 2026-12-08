@@ -689,6 +689,25 @@ fn try_notify_delivers_nonblocking_and_rejects_when_closed() {
     let note = client.next_notification(1500, Cancellation::new()).unwrap();
     assert_eq!(note.payload.as_deref(), Some(b"push-1".as_slice()));
 
+    // Without reading from the client, saturating the loopback buffer and
+    // writer_capacity=1 queue causes try_notify to fail immediately with ResourceExhausted.
+    let chunk = vec![0x5a; 32 * 1024];
+    let mut exhausted = false;
+    for _ in 0..512 {
+        match f.host.try_notify(peer.peer_id(), chunk.clone()) {
+            Ok(()) => {}
+            Err(TransportError::ResourceExhausted) => {
+                exhausted = true;
+                break;
+            }
+            Err(other) => panic!("unexpected try_notify error under backpressure: {other:?}"),
+        }
+    }
+    assert!(
+        exhausted,
+        "expected try_notify to return ResourceExhausted when writer queue fills"
+    );
+
     f.host.disconnect(peer.peer_id(), JOIN_MS).unwrap();
     assert!(matches!(
         f.host.try_notify(peer.peer_id(), b"after-close".to_vec()),
@@ -1124,6 +1143,62 @@ fn waiting_for_terminal_origin_does_not_cancel_its_receipt() {
         assert_eq!(call(&sibling, ECHO, b"sibling").unwrap(), b"sibling");
         client.close().unwrap();
         sibling.close().unwrap();
+        f.host.close(JOIN_MS).unwrap();
+    });
+}
+
+#[test]
+fn work_context_observe_cancel_fires_on_commit_gate_revocation() {
+    struct Notify(Mutex<Option<mpsc::Sender<()>>>);
+    impl CancelObserver for Notify {
+        fn on_cancel(&self) -> Result<(), CallbackError> {
+            if let Some(tx) = self.0.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            Ok(())
+        }
+    }
+
+    thread::scope(|scope| {
+        let (started, entered) = mpsc::channel();
+        let (release, waiting) = mpsc::channel();
+        let hooks = RequestHooks {
+            blocked_commit: Some((started, Mutex::new(waiting))),
+            ..Default::default()
+        };
+        let revoked_peer = hooks.revoked_peer.clone();
+        let f = Fixture::with_limits(
+            None,
+            Some(hooks),
+            TcpHostLimits {
+                terminal_read_timeout_ms: 150,
+                idle_freshness_ms: 150,
+                ..TcpHostLimits::default()
+            },
+            4,
+        );
+        let (client, origin) = f.connect(ChannelMode::Returning, b"loopback");
+        let caller = client.clone();
+        let receipt = scope.spawn(move || call(&caller, RETIRE, b"yes"));
+        let ctx = entered.recv_timeout(WAIT).expect("terminal commit entry");
+        let (tx, rx) = mpsc::channel();
+        let reg = ctx
+            .observe_cancel(Box::new(Notify(Mutex::new(Some(tx)))))
+            .expect("live commit context must accept observer");
+        assert!(!ctx.is_cancelled());
+
+        // Revoking authority aborts the coordinator's commit_gate before cutoff;
+        // observe_cancel must fire promptly to match is_cancelled().
+        revoked_peer.store(origin.peer_id(), Ordering::Release);
+        rx.recv_timeout(WAIT)
+            .expect("commit gate revocation must trigger observe_cancel");
+        assert!(ctx.is_cancelled());
+        reg.cancel();
+
+        release.send(()).unwrap();
+        let _ = receipt.join().unwrap();
+        origin.wait_closed(JOIN_MS).unwrap();
+        client.close().unwrap();
         f.host.close(JOIN_MS).unwrap();
     });
 }

@@ -555,18 +555,23 @@ capacity never permits dispatch.
 
 `Deny` rejects only the call. `Withdraw` cancels that exact peer even if the
 authorization wait has already timed out. Returning binding-validity checks
-still apply, with idle refresh spaced by `idle_freshness_ms / 2` and terminal
-reservation/commit reads strictly bounded by `terminal_read_timeout_ms`.
-`PrepareTerminal` may also return `TerminalDecision::Error { code, message }`
-with a registered nonzero Syntra code to reject a terminal call without
-invoking `handle`.
+still apply: when `terminal_methods` is configured, `observe_terminal` idle
+refresh runs every `idle_freshness_ms / 2` and terminal reservation/commit
+reads tighten to `terminal_read_timeout_ms`; without `terminal_methods`,
+`binding_active` checks use a `250 ms` interval and `100 ms` read timeout for
+`idle_freshness_ms <= 500` (including the `250 ms` default), and an
+`idle_freshness_ms / 2` interval with `min(terminal_read_timeout_ms, interval)`
+read timeout above `500 ms`. `PrepareTerminal` may also return
+`TerminalDecision::Error { code, message }` with a registered nonzero Syntra
+code to reject a terminal call without invoking `handle`.
 
 `TcpHost::try_notify(peer_id, payload)` enqueues a notification without
 blocking or entering the async executor, returning `ResourceExhausted` when the
-writer queue is full and `Closed` once closing or fenced. `WorkContext::observe_cancel`
-accepts a `CancelObserver` that fires once on context cancellation or expiry
-(returning `None` if already cancelled); cancel or drop the returned
-`CancelRegistration` once work completes.
+writer queue is full or connection state/emission fencing is momentarily
+contended, and `Closed` once closing or fenced. `WorkContext::observe_cancel`
+accepts a `CancelObserver` that fires once on context cancellation, commit-gate
+revocation, or expiry (returning `None` if already cancelled); cancel or drop
+the returned `CancelRegistration` once work completes.
 
 `TcpPeer::cancel()` signals abort for that exact generation, including before
 Ready, without waiting. Outside callbacks, `TcpPeer::wait_closed(timeout_ms)`

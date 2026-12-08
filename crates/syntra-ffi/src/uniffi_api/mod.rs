@@ -181,6 +181,10 @@ fn executor() -> Result<&'static Runtime, TransportError> {
         .get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
+                // A single host-policy listener can cap callback_slots at 1024;
+                // headroom to 2048 lets multiple listeners and unthrottled
+                // revocation, terminal observe/commit, binding_active, and
+                // on_peer_closed jobs run without starving behind full handlers.
                 .max_blocking_threads(2048)
                 .build()
                 .map_err(|_| TransportError::Internal)

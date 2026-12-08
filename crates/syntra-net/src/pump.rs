@@ -207,11 +207,20 @@ impl AttemptIoBudget {
         }
         Ok(())
     }
+    pub(crate) fn check_error(&self) -> Result<(), Error> {
+        self.check().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::ConnectionAborted {
+                Error::Closed
+            } else {
+                Error::Timeout
+            }
+        })
+    }
     /// Setup is single-owner; native split I/O shares only this short per-poll
     /// gate. Phase changes never exceed the original total attempt deadline.
     pub(crate) fn until(&self, deadline: Instant) -> Result<(), Error> {
         *self.phase_deadline.lock().map_err(|_| Error::Timeout)? = deadline.min(self.deadline);
-        self.check().map_err(|_| Error::Timeout)
+        self.check_error()
     }
     pub(crate) fn finish(&self) {
         // CoreReady ends this phase, but an unreleased owner guard still gates
@@ -264,7 +273,7 @@ impl EstablishmentBudget {
             establishing: AtomicBool::new(true),
             completion: completion.clone(),
         });
-        io.check().map_err(|_| Error::Timeout)?;
+        io.check_error()?;
         Ok(Self {
             clock,
             started,
@@ -288,7 +297,7 @@ impl EstablishmentBudget {
         if maximum.is_zero() {
             return Err(Error::Configuration);
         }
-        self.io.check().map_err(|_| Error::Timeout)?;
+        self.io.check_error()?;
         let deadline = self
             .started
             .checked_add(maximum)
@@ -303,7 +312,7 @@ impl EstablishmentBudget {
         io.deadline = deadline;
         self.deadline = deadline;
         io.completion.restrict(deadline)?;
-        io.check().map_err(|_| Error::Timeout)?;
+        io.check_error()?;
         Ok(self)
     }
     pub async fn run<T>(&self, future: impl Future<Output = T>) -> Result<T, Error> {
@@ -2108,7 +2117,7 @@ pub(crate) async fn connect_records_zeroizing<R: RecordReader, W: RecordWriter>(
     establishment: EstablishmentBudget,
 ) -> Result<ClientHandle, Error> {
     limits.validate(&runtime)?;
-    establishment.io.check().map_err(|_| Error::Timeout)?;
+    establishment.io.check_error()?;
     let EstablishmentBudget {
         clock,
         started,
@@ -2365,7 +2374,7 @@ async fn accept_records_impl<R: RecordReader, W: RecordWriter>(
     let (establishment, owner, terminal_supported) = setup;
     let (runtime, limits) = config;
     limits.validate(&runtime)?;
-    establishment.io.check().map_err(|_| Error::Timeout)?;
+    establishment.io.check_error()?;
     let EstablishmentBudget {
         clock,
         started,

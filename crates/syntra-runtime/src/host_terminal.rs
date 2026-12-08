@@ -670,6 +670,12 @@ impl Coordinator {
         s.frames = frames;
         s.deadline = deadline;
         s.cutoff = deadline - tail;
+        // Tighten active idle_freshness down to at most one read_timeout window
+        // immediately on reservation while keeping concurrent in-flight I/O alive
+        // until perform()'s immediate refresh re-anchors freshness.
+        s.fresh_until = s
+            .fresh_until
+            .map(|until| until.min(now + self.policy.read_timeout));
         self.changed.notify_waiters();
         Ok(())
     }
@@ -1171,7 +1177,8 @@ mod tests {
             coordinator.ordinary_allowed(),
             "active freshness must use idle_freshness"
         );
-        // Transition to Reserved, then refresh tightens freshness back to read_timeout (200 ms).
+        // Transition to Reserved immediately clamps fresh_until to <= now + read_timeout
+        // even before perform()'s refresh runs, while keeping concurrent I/O alive at t=0.
         coordinator
             .reserve(
                 "/example.Authority/Retire",
@@ -1182,13 +1189,58 @@ mod tests {
                 (Principal::new("fixture"), Arc::from([])),
             )
             .unwrap();
-        coordinator.refresh().await.unwrap();
+        assert!(
+            coordinator.raw_allowed(),
+            "in-flight I/O must remain allowed immediately at reservation"
+        );
+        // Without calling refresh, advancing past read_timeout invalidates raw_allowed
+        // even though idle_freshness still had 700 ms remaining.
         tokio::time::advance(Duration::from_millis(201)).await;
         assert!(
             !coordinator.raw_allowed(),
-            "reserved freshness must tighten to read_timeout"
+            "reserved freshness must tighten to read_timeout immediately on reserve"
         );
         host.close().await;
+
+        // Also confirm a post-reservation refresh re-anchors freshness to read_timeout.
+        let (host2, _) = Host::new(
+            ConnectionConfig::default(),
+            Arc::new(crate::AllowAnonymous),
+            Arc::new(super::super::FnHandler(|_, p, _| async {
+                HandlerOutcome::Payload(p)
+            })),
+        );
+        let coordinator2 = host2
+            .install_terminal_methods_tcp(MethodPolicy {
+                methods: [(
+                    "/example.Authority/Retire".into(),
+                    MethodReceipts::Fixed(b"retired".to_vec()),
+                )]
+                .into(),
+                authority: Arc::new(Fixture(Mutex::new(0))),
+                read_timeout: Duration::from_millis(200),
+                idle_freshness: Some(Duration::from_millis(1200)),
+            })
+            .unwrap();
+        coordinator2.refresh().await.unwrap();
+        tokio::time::advance(Duration::from_millis(500)).await;
+        coordinator2
+            .reserve(
+                "/example.Authority/Retire",
+                1,
+                1,
+                coordinator2.clock.now() + Duration::from_secs(2),
+                7,
+                (Principal::new("fixture"), Arc::from([])),
+            )
+            .unwrap();
+        coordinator2.refresh().await.unwrap();
+        tokio::time::advance(Duration::from_millis(201)).await;
+        assert!(
+            !coordinator2.raw_allowed(),
+            "post-reservation refresh freshness must be bounded by read_timeout"
+        );
+        host2.close().await;
     }
     /// Select active, owned, denied, unknown, or changed-revision evidence in memory.
     struct Fixture(Mutex<usize>);

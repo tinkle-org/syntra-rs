@@ -295,13 +295,42 @@ type hostPolicyCallbacks struct {
 	entered           chan struct{}
 	cancelObserved    chan struct{}
 	revoked           atomic.Bool
-	accepted          atomic.Pointer[acceptedSocket]
+	acceptedMu        sync.Mutex
+	accepted          map[uint64]acceptedSocket
+	lastAccepted      uint64
 	emptyHellos       atomic.Int32
 	authorized        atomic.Int32
 	classified        atomic.Int32
 	handled           atomic.Int32
 	closedMu          sync.Mutex
 	closedPeers       []uint64
+}
+
+// recordAccepted indexes accepted socket metadata by peer ID for concurrent connections.
+func (cb *hostPolicyCallbacks) recordAccepted(id uint64, remote string) {
+	cb.acceptedMu.Lock()
+	defer cb.acceptedMu.Unlock()
+	if cb.accepted == nil {
+		cb.accepted = make(map[uint64]acceptedSocket)
+	}
+	cb.accepted[id] = acceptedSocket{id: id, remote: remote}
+	cb.lastAccepted = id
+}
+
+// lookupAccepted retrieves the accepted socket metadata for an exact peer ID.
+func (cb *hostPolicyCallbacks) lookupAccepted(id uint64) (acceptedSocket, bool) {
+	cb.acceptedMu.Lock()
+	defer cb.acceptedMu.Unlock()
+	socket, ok := cb.accepted[id]
+	return socket, ok
+}
+
+// latestAccepted returns the most recently accepted socket metadata for single-peer assertions.
+func (cb *hostPolicyCallbacks) latestAccepted() (acceptedSocket, bool) {
+	cb.acceptedMu.Lock()
+	defer cb.acceptedMu.Unlock()
+	socket, ok := cb.accepted[cb.lastAccepted]
+	return socket, ok
 }
 
 // AcceptPeer captures the socket endpoint before the encrypted handshake.
@@ -311,7 +340,7 @@ func (cb *hostPolicyCallbacks) AcceptPeer(ctx *syntra.WorkContext, peer *syntra.
 	if ctx.IsCancelled() {
 		return false, nil
 	}
-	cb.accepted.Store(&acceptedSocket{id: peer.PeerId(), remote: peer.RemoteAddress()})
+	cb.recordAccepted(peer.PeerId(), peer.RemoteAddress())
 	return true, nil
 }
 
@@ -334,8 +363,7 @@ func (cb *hostPolicyCallbacks) BindingActive(syntra.VerifiedChannel) (bool, erro
 // Admit makes an explicit decision on the empty credential after channel proof.
 func (cb *hostPolicyCallbacks) Admit(ctx *syntra.WorkContext, ch syntra.VerifiedChannel, credential []byte) (*string, error) {
 	defer ctx.Destroy()
-	socket := cb.accepted.Load()
-	if ctx.IsCancelled() || socket == nil || ch.PeerId != socket.id || len(credential) != 0 {
+	if _, ok := cb.lookupAccepted(ch.PeerId); ctx.IsCancelled() || !ok || len(credential) != 0 {
 		return nil, nil
 	}
 	cb.emptyHellos.Add(1)
@@ -375,6 +403,9 @@ func (cb *hostPolicyCallbacks) Authorize(ctx *syntra.WorkContext, peer syntra.Bo
 
 // OnPeerClosed records listener-local peer teardown before WaitClosed or Close finishes.
 func (cb *hostPolicyCallbacks) OnPeerClosed(peerId uint64) error {
+	cb.acceptedMu.Lock()
+	delete(cb.accepted, peerId)
+	cb.acceptedMu.Unlock()
 	cb.closedMu.Lock()
 	cb.closedPeers = append(cb.closedPeers, peerId)
 	cb.closedMu.Unlock()
@@ -506,8 +537,8 @@ func TestTCPHostPolicyEmptyHello(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ConnectTcp with explicitly admitted empty Bootstrap hello: %v", err)
 		}
-		socket := cb.accepted.Load()
-		if socket == nil || socket.id == 0 {
+		socket, ok := cb.latestAccepted()
+		if !ok || socket.id == 0 {
 			t.Fatal("AcceptPeer did not receive a socket generation")
 		}
 		remote, parseErr := netip.ParseAddrPort(socket.remote)
@@ -633,7 +664,11 @@ func TestTCPHostPolicyLimitsNotifyCancelAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConnectTcp: %v", err)
 	}
-	peerID := cb.accepted.Load().id
+	socket, ok := cb.latestAccepted()
+	if !ok || socket.id == 0 {
+		t.Fatal("AcceptPeer did not record socket generation")
+	}
+	peerID := socket.id
 
 	// 1. Live Authorize delay (50 ms) succeeds under AuthorizeTimeoutMs=500.
 	if got, err := client.Call(method, []byte("ok"), timeoutMs, cancel); err != nil || string(got) != "ok" {

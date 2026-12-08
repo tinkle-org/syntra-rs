@@ -3509,4 +3509,23 @@ mod establishment_regressions {
         host.close().await;
         client.close().await;
     }
+
+    #[tokio::test]
+    async fn live_gate_cancellation_maps_to_closed_not_timeout() {
+        let live = Arc::new(AtomicBool::new(true));
+        let flag = live.clone();
+        let mut budget = EstablishmentBudget::new(default_elapsed_clock(), Duration::from_secs(5))
+            .expect("valid establishment budget");
+        Arc::get_mut(&mut budget.io).unwrap().live =
+            Some(Arc::new(move || flag.load(Ordering::Acquire)));
+        assert!(budget.io.check_error().is_ok());
+        assert!(budget.io.until(budget.deadline).is_ok());
+
+        live.store(false, Ordering::Release);
+        assert!(matches!(budget.io.check_error(), Err(Error::Closed)));
+        assert!(matches!(
+            budget.io.until(budget.deadline),
+            Err(Error::Closed)
+        ));
+    }
 }

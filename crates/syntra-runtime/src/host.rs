@@ -1905,18 +1905,8 @@ impl Host {
         Ok(())
     }
 
-    /// Non-blocking host->initiator notification enqueue (opaque application bytes).
-    /// Linearizes with writer fencing and close without entering an async wait.
-    /// Returns `ResourceExhausted` when the writer queue is full and `Closed`
-    /// once closing or fenced.
-    pub fn try_notify(&self, payload: Vec<u8>) -> Result<(), SyntraError> {
-        let state = self
-            .conn
-            .shared
-            .state
-            .try_read()
-            .map_err(|_| SyntraError::Closed("connection closing".to_string()))?;
-        if self.conn.is_closed()
+    fn try_notify_closed(&self) -> bool {
+        self.conn.is_closed()
             || self.conn.writer_is_fenced()
             || self.conn.terminal_fenced()
             || self.conn.lifecycle_blocked()
@@ -1926,7 +1916,29 @@ impl Host {
                 .shared
                 .shutdown_requested
                 .load(std::sync::atomic::Ordering::Acquire)
-        {
+    }
+
+    /// Non-blocking host->initiator notification enqueue (opaque application bytes).
+    /// Linearizes with writer fencing and close without entering an async wait or
+    /// blocking on internal locks. Returns `ResourceExhausted` when the writer
+    /// queue is full or connection state/emission fencing is momentarily contended,
+    /// and `Closed` once closing or fenced.
+    pub fn try_notify(&self, payload: Vec<u8>) -> Result<(), SyntraError> {
+        if self.try_notify_closed() {
+            return Err(SyntraError::Closed("connection closing".to_string()));
+        }
+        let state = match self.conn.shared.state.try_read() {
+            Ok(state) => state,
+            Err(_) => {
+                if self.try_notify_closed() {
+                    return Err(SyntraError::Closed("connection closing".to_string()));
+                }
+                return Err(SyntraError::ResourceExhausted(
+                    "connection state busy".to_string(),
+                ));
+            }
+        };
+        if self.try_notify_closed() {
             return Err(SyntraError::Closed("connection closing".to_string()));
         }
         if *state != ConnectionState::Active {
@@ -1935,12 +1947,17 @@ impl Host {
                 message: "notifications require ACTIVE connection".to_string(),
             });
         }
-        let version = *self
-            .conn
-            .shared
-            .version
-            .try_read()
-            .map_err(|_| SyntraError::Closed("connection closing".to_string()))?;
+        let version = match self.conn.shared.version.try_read() {
+            Ok(version) => *version,
+            Err(_) => {
+                if self.try_notify_closed() {
+                    return Err(SyntraError::Closed("connection closing".to_string()));
+                }
+                return Err(SyntraError::ResourceExhausted(
+                    "connection version busy".to_string(),
+                ));
+            }
+        };
         let frame = Frame {
             version: version.unwrap_or(0),
             request_id: 0,
@@ -1955,23 +1972,19 @@ impl Host {
                 negotiated_version: version,
             },
         )?;
-        let _enqueue = self
-            .conn
-            .shared
-            .emissions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if self.conn.is_closed()
-            || self.conn.writer_is_fenced()
-            || self.conn.terminal_fenced()
-            || self.conn.lifecycle_blocked()
-            || !self.conn.carrier_io_allowed()
-            || self
-                .conn
-                .shared
-                .shutdown_requested
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
+        let _enqueue = match self.conn.shared.emissions.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if self.try_notify_closed() {
+                    return Err(SyntraError::Closed("connection closing".to_string()));
+                }
+                return Err(SyntraError::ResourceExhausted(
+                    "emission gate busy".to_string(),
+                ));
+            }
+        };
+        if self.try_notify_closed() {
             return Err(SyntraError::Closed("connection closing".to_string()));
         }
         self.conn
@@ -3165,6 +3178,30 @@ mod tests {
         match frame.body {
             Some(Body::Notification(n)) => assert_eq!(n.payload, b"first"),
             other => panic!("expected Notification, got {other:?}"),
+        }
+
+        // Transient write-lock contention on a live connection returns ResourceExhausted, not Closed.
+        {
+            let _state_guard = host.conn.shared.state.write().await;
+            assert!(matches!(
+                host.try_notify(b"state-contended".to_vec()),
+                Err(SyntraError::ResourceExhausted(_))
+            ));
+        }
+        {
+            let _version_guard = host.conn.shared.version.write().await;
+            assert!(matches!(
+                host.try_notify(b"version-contended".to_vec()),
+                Err(SyntraError::ResourceExhausted(_))
+            ));
+        }
+        // Contention on the emission mutex returns immediately without blocking.
+        {
+            let _emissions_guard = host.conn.shared.emissions.lock().unwrap();
+            assert!(matches!(
+                host.try_notify(b"emissions-contended".to_vec()),
+                Err(SyntraError::ResourceExhausted(_))
+            ));
         }
 
         // Fencing or closing rejects further notifications as Closed.

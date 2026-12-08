@@ -301,6 +301,7 @@ impl WorkContext {
         let watcher_done = done.clone();
         let stop = self.stop.clone();
         let request_cancel = self.request_cancel.clone();
+        let commit_gate = self.commit_gate.clone();
         let deadline = self.deadline.clone();
         let observer: Arc<dyn CancelObserver> = observer.into();
         handle.spawn(async move {
@@ -316,11 +317,27 @@ impl WorkContext {
                     None => std::future::pending().await,
                 }
             };
+            let gate_revoked = async {
+                match &commit_gate {
+                    Some(gate) => {
+                        let mut tick = tokio::time::interval(Duration::from_millis(10));
+                        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                        loop {
+                            if !gate() {
+                                break;
+                            }
+                            tick.tick().await;
+                        }
+                    }
+                    None => std::future::pending().await,
+                }
+            };
             let triggered = tokio::select! {
                 biased;
                 _ = watcher_done.cancelled() => false,
                 _ = stop.cancelled() => true,
                 _ = req_cancelled => true,
+                _ = gate_revoked => true,
                 _ = expired => true,
             };
             if triggered && !watcher_done.is_cancelled() {
@@ -1389,7 +1406,8 @@ impl TcpHost {
 
     /// Non-blocking notification enqueue on one live generation. Safe from any
     /// thread without entering the async executor. Returns ResourceExhausted
-    /// when the writer queue is full, and Closed once closing, fenced, or gone.
+    /// when the writer queue is full or connection state/emission fencing is
+    /// momentarily contended, and Closed once closing, fenced, or gone.
     /// Success is not proof of peer receipt.
     pub fn try_notify(&self, peer_id: u64, payload: Vec<u8>) -> Result<(), TransportError> {
         let (host, stop) = {
