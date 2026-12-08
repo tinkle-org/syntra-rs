@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "syntra-core"
-version = "1.0.0-rc.11"
+version = "1.0.0-rc.12"
 dependencies = [
  "bytes",
  "futures-util",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "syntra-runtime"
-version = "1.0.0-rc.11"
+version = "1.0.0-rc.12"
 dependencies = [
  "bytes",
  "futures-util",
