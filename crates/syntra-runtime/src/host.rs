@@ -1941,11 +1941,17 @@ impl Host {
         if self.try_notify_closed() {
             return Err(SyntraError::Closed("connection closing".to_string()));
         }
-        if *state != ConnectionState::Active {
-            return Err(SyntraError::Protocol {
-                code: ErrorCode::FailedPrecondition,
-                message: "notifications require ACTIVE connection".to_string(),
-            });
+        match *state {
+            ConnectionState::Active => {}
+            ConnectionState::Closing | ConnectionState::Closed => {
+                return Err(SyntraError::Closed("connection closing".to_string()));
+            }
+            _ => {
+                return Err(SyntraError::Protocol {
+                    code: ErrorCode::FailedPrecondition,
+                    message: "notifications require ACTIVE connection".to_string(),
+                });
+            }
         }
         let version = match self.conn.shared.version.try_read() {
             Ok(version) => *version,
@@ -3204,7 +3210,12 @@ mod tests {
             ));
         }
 
-        // Fencing or closing rejects further notifications as Closed.
+        // Graceful-close drain (`Closing`), fencing, and close all reject as Closed.
+        host.conn.begin_closing().await;
+        assert!(matches!(
+            host.try_notify(b"closing".to_vec()),
+            Err(SyntraError::Closed(_))
+        ));
         host.conn.fence_writer().await;
         assert!(matches!(
             host.try_notify(b"fenced".to_vec()),

@@ -1405,13 +1405,21 @@ impl TcpHost {
     }
 
     /// Non-blocking notification enqueue on one live generation. Safe from any
-    /// thread without entering the async executor. Returns ResourceExhausted
-    /// when the writer queue is full or connection state/emission fencing is
-    /// momentarily contended, and Closed once closing, fenced, or gone.
-    /// Success is not proof of peer receipt.
+    /// thread without entering the async executor or blocking on internal locks.
+    /// Returns ResourceExhausted when the writer queue is full or peer lookup,
+    /// connection state, or emission fencing is momentarily contended, and Closed
+    /// once closing, fenced, or gone. Success is not proof of peer receipt.
     pub fn try_notify(&self, peer_id: u64, payload: Vec<u8>) -> Result<(), TransportError> {
         let (host, stop) = {
-            let targets = self.targets.lock().map_err(|_| TransportError::Internal)?;
+            let targets = match self.targets.try_lock() {
+                Ok(targets) => targets,
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    return Err(TransportError::ResourceExhausted);
+                }
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err(TransportError::Internal);
+                }
+            };
             let target = targets.get(&peer_id).ok_or(TransportError::Closed)?;
             (target.host.clone(), target.peer.stop.clone())
         };

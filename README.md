@@ -567,8 +567,8 @@ code to reject a terminal call without invoking `handle`.
 
 `TcpHost::try_notify(peer_id, payload)` enqueues a notification without
 blocking or entering the async executor, returning `ResourceExhausted` when the
-writer queue is full or connection state/emission fencing is momentarily
-contended, and `Closed` once closing or fenced. `WorkContext::observe_cancel`
+writer queue is full or peer lookup, connection state, or emission fencing is
+momentarily contended, and `Closed` once closing or fenced. `WorkContext::observe_cancel`
 accepts a `CancelObserver` that fires once on context cancellation, commit-gate
 revocation, or expiry (returning `None` if already cancelled); cancel or drop
 the returned `CancelRegistration` once work completes.
