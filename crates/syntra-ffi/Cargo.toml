@@ -47,7 +47,7 @@ thiserror = { workspace = true, optional = true }
 zeroize = { version = "1", features = ["alloc"], optional = true }
 tokio = { version = "1", default-features = false, features = ["sync", "time", "rt-multi-thread", "macros"], optional = true }
 tokio-util = { version = "0.7", default-features = false, features = ["rt"], optional = true }
-uniffi = { version = "=0.31.0", default-features = false, optional = true }
+uniffi = { version = "=0.33.0", default-features = false, optional = true }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 # Random test-library filenames; production connection IDs come from runtime.
