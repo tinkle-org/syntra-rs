@@ -1,0 +1,18 @@
+crates/syntra-net/src/pump.rs
+  h_f99191657c0a7f 161,205-207,260,623,625,1935-1941,2264,2268,2273-2281,2315,2324,2578,2588-2593
+crates/syntra-net/src/tcp.rs
+  h_f99191657c0a7f 8,209-254,272,429,433,461,464-469
+crates/syntra-net/tests/terminal_receipt.rs
+  h_f99191657c0a7f 1927-1996
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "79313dcf84f9c9402c3b5f08c9c2e0fb309c1a40",
+  "prompts": {},
+  "humans": {
+    "h_f99191657c0a7f": {
+      "author": "oscarlaw <oscarlaw2010@gmail.com>"
+    }
+  }
+}
