@@ -197,10 +197,10 @@ pub struct Policy {
     /// Adapter bound to this verified connection's scope/enrollment authority.
     pub authority: Arc<dyn Authority>,
     /// Maximum time for each authoritative read and its start-based freshness
-    /// bound, 100..=250 ms. Idle refresh runs at half this bound. The 100 ms
-    /// minimum leaves a 50 ms renewal margin for coarse timers and scheduling;
-    /// it is not a scheduling guarantee or permission to use expired evidence.
-    /// Reads must finish before both prior freshness and the operation cutoff.
+    /// bound, 100..=1000 ms. Idle refresh runs at half the idle freshness bound.
+    /// The 100 ms minimum leaves a 50 ms renewal margin for coarse timers and
+    /// scheduling; it is not a scheduling guarantee or permission to use expired
+    /// evidence. Reads must finish before both prior freshness and the cutoff.
     pub read_timeout: Duration,
 }
 
@@ -228,8 +228,18 @@ pub struct MethodPolicy {
     pub methods: std::collections::BTreeMap<String, MethodReceipts>,
     /// Bound to the verified identity, including all superseding denials.
     pub authority: Arc<dyn Authority>,
-    /// Same freshness bounds as `Policy::read_timeout`.
+    /// Same per-read and terminal freshness bounds as `Policy::read_timeout` (100..=1000 ms).
     pub read_timeout: Duration,
+    /// Optional idle freshness window while active (`read_timeout..=30s`).
+    /// When `None`, defaults to `read_timeout`. Terminal reservation and commit
+    /// always tighten freshness back to `read_timeout`.
+    pub idle_freshness: Option<Duration>,
+}
+impl MethodPolicy {
+    /// Effective idle freshness window while the connection is active.
+    pub fn idle_freshness(&self) -> Duration {
+        self.idle_freshness.unwrap_or(self.read_timeout)
+    }
 }
 impl From<Policy> for MethodPolicy {
     fn from(policy: Policy) -> Self {
@@ -237,6 +247,7 @@ impl From<Policy> for MethodPolicy {
             methods: [(policy.method, MethodReceipts::Fixed(policy.payload))].into(),
             authority: policy.authority,
             read_timeout: policy.read_timeout,
+            idle_freshness: None,
         }
     }
 }
@@ -544,6 +555,10 @@ impl Coordinator {
     pub fn read_timeout(&self) -> Duration {
         self.policy.read_timeout
     }
+    /// Effective idle freshness window while active.
+    pub fn idle_freshness(&self) -> Duration {
+        self.policy.idle_freshness()
+    }
     /// Linearize a nonblocking carrier poll with sticky local denial. No policy
     /// callback or await may occur in `poll`. Reader polls cannot flush TCP output.
     pub fn with_io<T>(&self, poll: impl FnOnce() -> T) -> Option<T> {
@@ -655,6 +670,7 @@ impl Coordinator {
         s.frames = frames;
         s.deadline = deadline;
         s.cutoff = deadline - tail;
+        self.changed.notify_waiters();
         Ok(())
     }
 
@@ -778,7 +794,12 @@ impl Coordinator {
         if require_final {
             s.phase = Phase::Committed;
         }
-        s.fresh_until = Some(start + self.policy.read_timeout);
+        let freshness = if s.phase == Phase::Active {
+            self.policy.idle_freshness()
+        } else {
+            self.policy.read_timeout
+        };
+        s.fresh_until = Some(start + freshness);
         Ok(())
     }
 
@@ -947,6 +968,32 @@ impl Coordinator {
             tokio::select! { _ = changed => {}, _ = self.clock.sleep_until(cutoff) => return }
         }
     }
+
+    /// Wait until the next refresh point, waking early if the coordinator leaves
+    /// `Active` or terminates so terminal transitions switch to `read_timeout / 2`.
+    pub async fn wait_refresh(&self, start: Instant, end: Instant) {
+        let changed = self.changed.notified();
+        tokio::pin!(changed);
+        changed.as_mut().enable();
+        let (phase, cutoff) = {
+            let s = self.state.lock().unwrap();
+            (s.phase, (s.phase != Phase::Active).then_some(s.cutoff))
+        };
+        if matches!(phase, Phase::Aborted | Phase::Finished) {
+            return;
+        }
+        let step = if phase == Phase::Active {
+            self.policy.idle_freshness() / 2
+        } else {
+            self.policy.read_timeout / 2
+        };
+        let next = (start + step).min(cutoff.unwrap_or(end));
+        tokio::select! {
+            biased;
+            _ = changed => {}
+            _ = self.clock.sleep_until(next) => {}
+        }
+    }
 }
 
 impl Host {
@@ -976,7 +1023,10 @@ impl Host {
             .unwrap_or(syntra_core::MAX_VERSION);
         if cfg!(target_arch = "wasm32")
             || policy.read_timeout < Duration::from_millis(100)
-            || policy.read_timeout > Duration::from_millis(250)
+            || policy.read_timeout > Duration::from_millis(1000)
+            || policy
+                .idle_freshness
+                .is_some_and(|idle| idle < policy.read_timeout || idle > Duration::from_secs(30))
             || policy.methods.is_empty()
             || policy.methods.iter().any(|(method, receipts)| {
                 let entries = receipts.payloads();
@@ -1045,7 +1095,7 @@ mod tests {
     /// Reject impractical timer budgets before publishing a coordinator or authority read.
     #[tokio::test(start_paused = true)]
     async fn policy_requires_timer_and_scheduler_margin() {
-        for millis in [0, 1, 20, 50, 99, 100, 250, 251] {
+        for millis in [0, 1, 20, 50, 99, 100, 250, 500, 1000, 1001] {
             let (host, _) = Host::new(
                 ConnectionConfig::default(),
                 Arc::new(crate::AllowAnonymous),
@@ -1059,10 +1109,86 @@ mod tests {
                 authority: Arc::new(Fixture(Mutex::new(0))),
                 read_timeout: Duration::from_millis(millis),
             });
-            assert_eq!(result.is_ok(), (100..=250).contains(&millis), "{millis} ms");
+            assert_eq!(
+                result.is_ok(),
+                (100..=1000).contains(&millis),
+                "{millis} ms"
+            );
             assert_eq!(host.terminal_coordinator().is_some(), result.is_ok());
             host.close().await;
         }
+    }
+
+    /// Idle freshness may exceed read_timeout while Active, but reservation tightens to read_timeout.
+    #[tokio::test(start_paused = true)]
+    async fn idle_freshness_extends_active_window_and_tightens_on_reserve() {
+        for (idle_ms, ok) in [(199, false), (200, true), (30_000, true), (30_001, false)] {
+            let (host, _) = Host::new(
+                ConnectionConfig::default(),
+                Arc::new(crate::AllowAnonymous),
+                Arc::new(super::super::FnHandler(|_, p, _| async {
+                    HandlerOutcome::Payload(p)
+                })),
+            );
+            let result = host.install_terminal_methods_tcp(MethodPolicy {
+                methods: [(
+                    "/example.Authority/Retire".into(),
+                    MethodReceipts::Fixed(b"retired".to_vec()),
+                )]
+                .into(),
+                authority: Arc::new(Fixture(Mutex::new(0))),
+                read_timeout: Duration::from_millis(200),
+                idle_freshness: Some(Duration::from_millis(idle_ms)),
+            });
+            assert_eq!(result.is_ok(), ok, "idle_freshness {idle_ms} ms");
+            host.close().await;
+        }
+
+        let (host, _) = Host::new(
+            ConnectionConfig::default(),
+            Arc::new(crate::AllowAnonymous),
+            Arc::new(super::super::FnHandler(|_, p, _| async {
+                HandlerOutcome::Payload(p)
+            })),
+        );
+        let coordinator = host
+            .install_terminal_methods_tcp(MethodPolicy {
+                methods: [(
+                    "/example.Authority/Retire".into(),
+                    MethodReceipts::Fixed(b"retired".to_vec()),
+                )]
+                .into(),
+                authority: Arc::new(Fixture(Mutex::new(0))),
+                read_timeout: Duration::from_millis(200),
+                idle_freshness: Some(Duration::from_millis(1200)),
+            })
+            .unwrap();
+        assert_eq!(coordinator.read_timeout(), Duration::from_millis(200));
+        assert_eq!(coordinator.idle_freshness(), Duration::from_millis(1200));
+        coordinator.refresh().await.unwrap();
+        tokio::time::advance(Duration::from_millis(500)).await;
+        assert!(
+            coordinator.ordinary_allowed(),
+            "active freshness must use idle_freshness"
+        );
+        // Transition to Reserved, then refresh tightens freshness back to read_timeout (200 ms).
+        coordinator
+            .reserve(
+                "/example.Authority/Retire",
+                1,
+                1,
+                coordinator.clock.now() + Duration::from_secs(2),
+                7,
+                (Principal::new("fixture"), Arc::from([])),
+            )
+            .unwrap();
+        coordinator.refresh().await.unwrap();
+        tokio::time::advance(Duration::from_millis(201)).await;
+        assert!(
+            !coordinator.raw_allowed(),
+            "reserved freshness must tighten to read_timeout"
+        );
+        host.close().await;
     }
     /// Select active, owned, denied, unknown, or changed-revision evidence in memory.
     struct Fixture(Mutex<usize>);

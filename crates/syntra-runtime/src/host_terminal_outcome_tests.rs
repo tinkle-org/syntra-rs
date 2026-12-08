@@ -41,6 +41,7 @@ fn install(count: usize) -> (Arc<Host>, Arc<Evidence>, Result<Arc<Coordinator>, 
         methods: [(METHOD.into(), MethodReceipts::Outcomes(entries))].into(),
         authority: authority.clone(),
         read_timeout: Duration::from_millis(100),
+        idle_freshness: None,
     });
     (host, authority, result)
 }
@@ -84,6 +85,7 @@ async fn install_bounds_the_complete_receipt_for_every_supported_call() {
                     methods: [(METHOD.into(), receipts)].into(),
                     authority: Arc::new(Evidence::default()),
                     read_timeout: Duration::from_millis(100),
+                    idle_freshness: None,
                 });
                 if size == exact {
                     let c = result.unwrap();

@@ -102,6 +102,20 @@ impl HandlerOutcome {
 /// Only generic authentication/authorization codes and messages are
 /// exposed on the wire; policy internals must never leak.
 pub trait Handler: Send + Sync {
+    /// Optional asynchronous policy for validated application requests, before
+    /// classification or dispatch. Ordered ingress is held, but lifecycle state
+    /// is not. The host drops the wait on deadline; adapters must retain any
+    /// started workers and enforce any connection withdrawal they observe late.
+    /// The synchronous authorization gate still runs at admission.
+    fn authorize_before_dispatch<'a>(
+        &'a self,
+        _principal: &'a Principal,
+        _method: &'a str,
+        _budget: ElapsedDeadline,
+    ) -> BoxFuture<'a, Result<(), AuthError>> {
+        Box::pin(async { Ok(()) })
+    }
+
     /// Optional SDK-local cap measured from original complete-frame receipt,
     /// including queueing and this selector. `None` preserves existing deadlines;
     /// zero expires immediately. A cap can only shorten wire/default/deployment
@@ -1313,6 +1327,7 @@ impl Host {
         let timeout = self.request_timeout(&req);
         let mut deadline = received_at + timeout;
         let mut cap_failed = false;
+        let mut policy = Ok(());
         let state = self.conn.shared.state.read().await;
         if !self.request_admission_open(&state) {
             return;
@@ -1322,7 +1337,7 @@ impl Host {
             bound.as_deref().and_then(|id| self.sessions.get(id))
         };
         drop(state);
-        // Keep FIFO admission, but release lifecycle state for the pure classifier.
+        // Keep FIFO admission, but release lifecycle state for policy waits.
         // Authorization and registration must still serialize with reservation.
         if syntra_core::validate_method(&req.method).is_ok()
             && !recovery::is_profile(&req.method)
@@ -1330,21 +1345,33 @@ impl Host {
         {
             if let Some(session) = &session {
                 let budget = self.conn.shared.clock.deadline_at(deadline);
-                let select = self.handler.select_request_budget(
+                let authorize = self.handler.authorize_before_dispatch(
                     &session.principal,
                     &req.method,
-                    &req.payload,
                     budget.clone(),
                 );
-                tokio::select! {
+                policy = tokio::select! {
                     biased;
-                    _ = budget.expired() => cap_failed = true,
-                    result = select => match result {
-                        // Compare durations before adding; an oversized cap
-                        // cannot overflow or extend a bounded deadline.
-                        Ok(Some(cap)) => deadline = received_at + timeout.min(cap),
-                        Ok(None) => {},
-                        Err(_) => cap_failed = true,
+                    _ = budget.expired() => Err(AuthError::denied()),
+                    result = authorize => result,
+                };
+                if policy.is_ok() {
+                    let select = self.handler.select_request_budget(
+                        &session.principal,
+                        &req.method,
+                        &req.payload,
+                        budget.clone(),
+                    );
+                    tokio::select! {
+                        biased;
+                        _ = budget.expired() => cap_failed = true,
+                        result = select => match result {
+                            // Compare durations before adding; an oversized cap
+                            // cannot overflow or extend a bounded deadline.
+                            Ok(Some(cap)) => deadline = received_at + timeout.min(cap),
+                            Ok(None) => {},
+                            Err(_) => cap_failed = true,
+                        }
                     }
                 }
             }
@@ -1390,11 +1417,13 @@ impl Host {
             }
         } else {
             match session.map(|s| {
-                self.handler.authorize_with_budget(
-                    &s.principal,
-                    &req.method,
-                    self.conn.shared.clock.deadline_at(deadline),
-                )
+                policy.and_then(|()| {
+                    self.handler.authorize_with_budget(
+                        &s.principal,
+                        &req.method,
+                        self.conn.shared.clock.deadline_at(deadline),
+                    )
+                })
             }) {
                 Some(Ok(())) => None,
                 Some(Err(e)) if e.code == ErrorCode::FailedPrecondition => {
@@ -1874,6 +1903,89 @@ impl Host {
         }
         permit.send(bytes);
         Ok(())
+    }
+
+    /// Non-blocking host->initiator notification enqueue (opaque application bytes).
+    /// Linearizes with writer fencing and close without entering an async wait.
+    /// Returns `ResourceExhausted` when the writer queue is full and `Closed`
+    /// once closing or fenced.
+    pub fn try_notify(&self, payload: Vec<u8>) -> Result<(), SyntraError> {
+        let state = self
+            .conn
+            .shared
+            .state
+            .try_read()
+            .map_err(|_| SyntraError::Closed("connection closing".to_string()))?;
+        if self.conn.is_closed()
+            || self.conn.writer_is_fenced()
+            || self.conn.terminal_fenced()
+            || self.conn.lifecycle_blocked()
+            || !self.conn.carrier_io_allowed()
+            || self
+                .conn
+                .shared
+                .shutdown_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(SyntraError::Closed("connection closing".to_string()));
+        }
+        if *state != ConnectionState::Active {
+            return Err(SyntraError::Protocol {
+                code: ErrorCode::FailedPrecondition,
+                message: "notifications require ACTIVE connection".to_string(),
+            });
+        }
+        let version = *self
+            .conn
+            .shared
+            .version
+            .try_read()
+            .map_err(|_| SyntraError::Closed("connection closing".to_string()))?;
+        let frame = Frame {
+            version: version.unwrap_or(0),
+            request_id: 0,
+            body: Some(Body::Notification(syntra_core::proto::Notification {
+                payload,
+            })),
+        };
+        let bytes = encode_frame(
+            &frame,
+            syntra_core::ValidationContext {
+                state: *state,
+                negotiated_version: version,
+            },
+        )?;
+        let _enqueue = self
+            .conn
+            .shared
+            .emissions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.conn.is_closed()
+            || self.conn.writer_is_fenced()
+            || self.conn.terminal_fenced()
+            || self.conn.lifecycle_blocked()
+            || !self.conn.carrier_io_allowed()
+            || self
+                .conn
+                .shared
+                .shutdown_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return Err(SyntraError::Closed("connection closing".to_string()));
+        }
+        self.conn
+            .shared
+            .writer
+            .try_send(bytes)
+            .map_err(|err| match err {
+                mpsc::error::TrySendError::Full(_) => {
+                    SyntraError::ResourceExhausted("writer queue full".to_string())
+                }
+                mpsc::error::TrySendError::Closed(_) => {
+                    SyntraError::Closed("transport writer gone".to_string())
+                }
+            })
     }
 
     /// Abortive close: stop admission and drop cooperative handler futures.
@@ -3017,5 +3129,54 @@ mod tests {
         assert_eq!(host.inflight_len(), 0);
         assert!(wrx.try_recv().is_err());
         host.close().await;
+    }
+
+    #[tokio::test]
+    async fn try_notify_enqueues_nonblocking_and_respects_backpressure_and_close() {
+        let cfg = ConnectionConfig {
+            writer_capacity: 1,
+            ..ConnectionConfig::default()
+        };
+        let (host, mut wrx) = Host::new(
+            cfg,
+            Arc::new(AllowAnonymous),
+            Arc::new(FnHandler(|_, p, _| async { HandlerOutcome::Payload(p) })),
+        );
+        // Before ACTIVE, try_notify fails with FailedPrecondition.
+        assert!(matches!(
+            host.try_notify(b"early".to_vec()),
+            Err(SyntraError::Protocol {
+                code: ErrorCode::FailedPrecondition,
+                ..
+            })
+        ));
+        host.inject(&hello_frame(1, 1, vec![])).await;
+        wrx.recv().await.unwrap();
+
+        host.try_notify(b"first".to_vec()).unwrap();
+        // Queue capacity is 1, so a second immediate try_notify reports ResourceExhausted.
+        assert!(matches!(
+            host.try_notify(b"second".to_vec()),
+            Err(SyntraError::ResourceExhausted(_))
+        ));
+
+        let bytes = wrx.recv().await.unwrap();
+        let frame = decode_frame(&bytes, ValidationContext::active(1)).unwrap();
+        match frame.body {
+            Some(Body::Notification(n)) => assert_eq!(n.payload, b"first"),
+            other => panic!("expected Notification, got {other:?}"),
+        }
+
+        // Fencing or closing rejects further notifications as Closed.
+        host.conn.fence_writer().await;
+        assert!(matches!(
+            host.try_notify(b"fenced".to_vec()),
+            Err(SyntraError::Closed(_))
+        ));
+        host.close().await;
+        assert!(matches!(
+            host.try_notify(b"closed".to_vec()),
+            Err(SyntraError::Closed(_))
+        ));
     }
 }
