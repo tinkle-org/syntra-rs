@@ -1,0 +1,32 @@
+README.md
+  h_f99191657c0a7f 558-566,570-574
+crates/syntra-ffi/src/uniffi_api/host.rs
+  h_f99191657c0a7f 304,320-334,340,1409-1410
+crates/syntra-ffi/src/uniffi_api/mod.rs
+  h_f99191657c0a7f 184-187
+crates/syntra-ffi/src/uniffi_api/tests/host_lifecycle.rs
+  h_f99191657c0a7f 692-710,1149-1204
+crates/syntra-net/src/pump.rs
+  h_f99191657c0a7f 210-218,223,276,300,315,2120,2377
+crates/syntra-net/src/pump/tests.rs
+  h_f99191657c0a7f 3512-3530
+crates/syntra-net/tests/terminal_receipt.rs
+  h_f99191657c0a7f 1934,1948,1953-1956,1962,1987-1988,1990,1993-1994,1997-2054
+crates/syntra-runtime/src/host.rs
+  h_f99191657c0a7f 1908-1909,1919-1941,1950-1960,1975-1987,3183-3206
+crates/syntra-runtime/src/host_terminal.rs
+  h_f99191657c0a7f 673-678,1180-1181,1192-1197,1201,1204-1243
+scripts/uniffi-go/smoke_test.go
+  h_f99191657c0a7f 298-300,309-335,343,366,406-408,540-541,667-671
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "26a1a06e17b0a82547cdff1cc87786c691311a5f",
+  "prompts": {},
+  "humans": {
+    "h_f99191657c0a7f": {
+      "author": "oscarlaw <oscarlaw2010@gmail.com>"
+    }
+  }
+}
