@@ -158,6 +158,7 @@ impl syntra_core::secure_channel::ElapsedSource for ChannelElapsed {
 }
 pub(crate) struct AttemptIoBudget {
     terminal: Mutex<Option<Arc<Coordinator>>>,
+    pub(crate) live: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     clock: ElapsedClock,
     deadline: Instant,
     phase_deadline: Mutex<Instant>,
@@ -200,6 +201,9 @@ impl AttemptIoBudget {
                 std::io::ErrorKind::TimedOut,
                 "Syntra carrier establishment budget unavailable",
             ));
+        }
+        if self.live.as_ref().is_some_and(|live| !live()) {
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
         }
         Ok(())
     }
@@ -253,6 +257,7 @@ impl EstablishmentBudget {
         });
         let io = Arc::new(AttemptIoBudget {
             terminal: Mutex::new(None),
+            live: None,
             clock: clock.clone(),
             deadline,
             phase_deadline: Mutex::new(deadline),
@@ -615,9 +620,9 @@ impl ConnectionAuthorization for TerminalAuthorization {
                 .map_err(|_| AuthError::unauthenticated())
         })
     }
-    /// Refresh halfway through the authority's start-based freshness window.
+    /// Refresh halfway through the authority's start-based idle freshness window.
     fn interval(&self) -> Duration {
-        self.0.read_timeout() / 2
+        self.0.idle_freshness() / 2
     }
     /// Preserve the configured bound for each authoritative observation.
     fn read_timeout(&self) -> Duration {
@@ -1927,18 +1932,13 @@ fn spawn_pump<R: RecordReader, W: RecordWriter, Q: Into<DriverReceiver>>(
                     owner_terminal.record(TransportFailure::of(&error));
                     return Err(error);
                 }
-                clock
-                    .sleep_until(
-                        (start + guard.interval())
-                            .min(
-                                coordinator
-                                    .as_ref()
-                                    .and_then(|c| c.cutoff())
-                                    .map_or(end, Instant::from_std),
-                            )
-                            .into_std(),
-                    )
-                    .await;
+                if let Some(c) = &coordinator {
+                    c.wait_refresh(start.into_std(), end.into_std()).await;
+                } else {
+                    clock
+                        .sleep_until((start + guard.interval()).into_std())
+                        .await;
+                }
             }
         };
         tokio::pin!(watchdog);
@@ -2261,13 +2261,22 @@ pub async fn accept_records<R: RecordReader, W: RecordWriter>(
     .await
 }
 
-/// An HTTP inline supervisor retains the partially constructed Host before any
+/// An inline supervisor retains the partially constructed Host before any
 /// hello authentication/recovery callback can unwind or cancel establishment.
 /// These are ownership observations only, not a ready/authenticated handle.
 #[derive(Default)]
-pub(crate) struct AcceptOwner {
+pub struct AcceptOwner {
     pub(crate) host: Mutex<Option<Arc<Host>>>,
     pub(crate) jobs: Mutex<Vec<Arc<PolicyJobs>>>,
+}
+
+impl AcceptOwner {
+    /// Take the runtime after the inline accept future has returned or been dropped.
+    /// If no handle was returned, the supervisor still owns runtime shutdown.
+    #[cfg(feature = "tcp")]
+    pub fn take_host(&self) -> Option<Arc<Host>> {
+        self.host.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
 }
 
 /// Accept custom record halves without restarting the caller's establishment budget.
@@ -2303,7 +2312,7 @@ pub(crate) async fn accept_tcp_records_with_budget<R: RecordReader, W: RecordWri
     factory: Arc<dyn AuthenticatorFactory>,
     handler: Arc<dyn Handler>,
     config: (ConnectionConfig, Limits),
-    establishment: EstablishmentBudget,
+    setup: (EstablishmentBudget, Option<Arc<AcceptOwner>>),
 ) -> Result<HostHandle, Error> {
     accept_records_impl(
         reader,
@@ -2312,7 +2321,7 @@ pub(crate) async fn accept_tcp_records_with_budget<R: RecordReader, W: RecordWri
         factory,
         handler,
         config,
-        (establishment, None, true),
+        (setup.0, setup.1, true),
     )
     .await
 }
@@ -2566,7 +2575,7 @@ async fn accept_records_impl<R: RecordReader, W: RecordWriter>(
         authorization = Some(Arc::new(FreshAuthorization {
             base: Arc::new(TerminalAuthorization(coordinator.clone())),
             clock: clock.clone(),
-            interval: coordinator.read_timeout() / 2,
+            interval: coordinator.idle_freshness() / 2,
             read: coordinator.read_timeout(),
             close: limits.close_timeout,
             state: Mutex::new((None, false)),
@@ -2576,9 +2585,12 @@ async fn accept_records_impl<R: RecordReader, W: RecordWriter>(
     if let Some(owner) = &owner {
         *owner.host.lock().unwrap_or_else(|e| e.into_inner()) = Some(host.clone());
     }
-    if let Some(guard) = &authorization {
-        let guard = guard.clone();
-        if !host.install_carrier_authority(Arc::new(move || guard.allows_dispatch())) {
+    if authorization.is_some() || io.live.is_some() {
+        let (guard, live) = (authorization.clone(), io.live.clone());
+        if !host.install_carrier_authority(Arc::new(move || {
+            guard.as_ref().is_none_or(|guard| guard.allows_dispatch())
+                && live.as_ref().is_none_or(|live| live())
+        })) {
             return Err(Error::Configuration);
         }
     }

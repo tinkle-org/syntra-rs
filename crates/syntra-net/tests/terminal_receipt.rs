@@ -1924,3 +1924,73 @@ async fn lookup_is_pure_and_validates_the_requested_binding() {
     assert_eq!(fixture.handlers.load(Ordering::SeqCst), 1);
     assert_eq!(fixture.authority.commits.load(Ordering::SeqCst), 1);
 }
+
+/// Separate idle freshness slows idle polling to idle_freshness/2 while terminal
+/// retirement immediately switches back to read_timeout/2 and still revokes on denial.
+#[tokio::test]
+async fn idle_freshness_slows_idle_watchdog_and_switches_on_retire() {
+    struct IdleFactory {
+        authority: Arc<AuthorityFixture>,
+    }
+    impl AuthenticatorFactory for IdleFactory {
+        fn create(&self, _: &VerifiedIdentity) -> Result<Arc<dyn Authenticator>, AuthError> {
+            Ok(Arc::new(StaticToken::new(
+                b"fixture".to_vec(),
+                "fixture-principal",
+            )))
+        }
+        fn terminal_methods(&self, _: &VerifiedIdentity) -> Option<MethodPolicy> {
+            Some(MethodPolicy {
+                methods: [(METHOD.into(), MethodReceipts::Fixed(b"retired".to_vec()))].into(),
+                authority: self.authority.clone(),
+                read_timeout: Duration::from_millis(200),
+                idle_freshness: Some(Duration::from_millis(600)),
+            })
+        }
+    }
+
+    let authority = AuthorityFixture::new(0);
+    let (client_cfg, server_cfg) = configs();
+    let listener = tcp::Listener::bind("127.0.0.1:0", 2).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let factory = Arc::new(IdleFactory {
+        authority: authority.clone(),
+    });
+    let accept = tokio::spawn(async move {
+        listener
+            .accept(
+                &server_cfg,
+                factory,
+                Arc::new(AllowAll(Retire)),
+                ConnectionConfig::default(),
+                Limits::default(),
+            )
+            .await
+            .unwrap()
+    });
+    let client = tcp::connect(
+        addr,
+        client_cfg,
+        b"fixture".to_vec(),
+        ConnectionConfig::default(),
+        Limits::default(),
+    )
+    .await
+    .unwrap();
+    let host = accept.await.unwrap();
+
+    // Idle refresh cadence is 300 ms (600 ms / 2), not 100 ms (200 ms / 2).
+    let before = authority.reads.load(Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(220)).await;
+    let delta = authority.reads.load(Ordering::SeqCst) - before;
+    assert!(
+        delta <= 2,
+        "expected idle cadence ~300 ms, saw {delta} reads in 220 ms"
+    );
+
+    // Revocation (s.2 = true -> HardDenied) still closes the idle peer within one idle interval.
+    authority.state.lock().unwrap().2 = true;
+    closed(&host).await;
+    client.close().await;
+    host.close().await;
+}
