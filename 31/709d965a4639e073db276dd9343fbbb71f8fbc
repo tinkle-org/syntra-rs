@@ -1,0 +1,22 @@
+crates/syntra-ffi/src/uniffi_api/tests/host_lifecycle.rs
+  s_995fea56074d1f::t_5462fdfd0b5ac7 673,690-693
+  s_995fea56074d1f::t_ac1a130ba1d755 686-689,694-704,708-709,713,727,729
+crates/syntra-ffi/src/uniffi_api/host.rs
+  s_995fea56074d1f::t_5462fdfd0b5ac7 1410-1412
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "31709d965a4639e073db276dd9343fbbb71f8fbc",
+  "prompts": {},
+  "sessions": {
+    "s_995fea56074d1f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d302d0951ffeTqxkFwECYxc84I",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "oscarlaw <oscarlaw2010@gmail.com>"
+    }
+  }
+}
