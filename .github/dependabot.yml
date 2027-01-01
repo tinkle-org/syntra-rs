@@ -15,6 +15,11 @@ updates:
     open-pull-requests-limit: 5
     groups:
       codeql-action:
+        applies-to: version-updates
+        patterns:
+          - "github/codeql-action/*"
+      codeql-action-security:
+        applies-to: security-updates
         patterns:
           - "github/codeql-action/*"
     labels:
