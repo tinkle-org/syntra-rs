@@ -9,9 +9,9 @@ The `syntra_core::secure_channel` module owns cryptographic state, separate from
 runtime scheduling and socket policy. Encryption is integral to the protocol. See
 [CONNECTION.md](CONNECTION.md) for current architecture and embedding boundaries.
 
-Cargo package versions are separate from the Syntra wire version. Features
-documented as candidates remain experimental.
-No formal conformance or independent security-review verdict is claimed.
+The implementation remains experimental. Cargo package versions are separate
+from the Syntra wire version. No formal conformance or independent
+security-review verdict is claimed.
 `syntra-rs` owns its wire contract. The historical Protobuf schema from this
 repository's `b99f56b` revision is in [`proto/syntra/v1`](proto/syntra/v1).
 `syntra_core::proto` exposes its prost types, including `Frame`, `RpcRequest`,
