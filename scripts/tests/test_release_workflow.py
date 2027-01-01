@@ -120,6 +120,31 @@ class ReleaseWorkflowTests(unittest.TestCase):
             cargo(update)
             self.assertEqual(lock.read_text(), expected)
 
+    def test_fuzz_lock_sync_parses_release_output_only_when_it_runs(self):
+        steps = self.workflow["jobs"]["release-plz-pr"]["steps"]
+        sync, = [s for s in steps if "fuzz/Cargo.lock" in s.get("run", "")]
+        # The action leaves its outputs empty on failure. Keep parsing out of
+        # step environment expressions, which GitHub can evaluate even on skip.
+        self.assertEqual(sync["env"]["RELEASE_PR"], "${{ steps.release-pr.outputs.pr }}")
+        parse = sync["run"].splitlines()[0] + '\nprintf "%s\\n" "$branch"'
+        for value, expected in (
+            ('{"head_branch":"release-plz-fixture"}', "release-plz-fixture"),
+            ("", None),
+            ("{", None),
+            ("{}", None),
+            ('{"head_branch":"main"}', None),
+        ):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    ["bash", "-ec", parse], env=dict(os.environ, RELEASE_PR=value),
+                    capture_output=True, text=True,
+                )
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), expected)
+
     def test_both_events_require_a_proven_release_commit_and_green_ci(self):
         dispatch = self.workflow["on"]["workflow_dispatch"]
         self.assertEqual(set(dispatch["inputs"]), {"release_commit"})

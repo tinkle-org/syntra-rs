@@ -8,9 +8,8 @@ name: Release-plz
 # Toolchain split: `validate-release` builds and tests the crates pinned at
 # rust-toolchain.toml's 1.89.0, while the tooling lanes (`release-pr` and
 # `release`) run on stable rustc. The release-plz action bundles its own
-# cargo-semver-checks (hard-pinned inside the action, no input to override;
-# currently 0.51, which declares minimum rustc 1.93.0), and each semver-checks
-# release tracks the current stable rustc, so the 1.89.0 pin must not gate
+# cargo-semver-checks (pinned inside the action), which tracks the
+# current stable rustc, so the 1.89.0 pin must not gate
 # these lanes. The job-level RUSTUP_TOOLCHAIN below overrides the workflow
 # default: the dtolnay action only sets `rustup default`, which an exported
 # RUSTUP_TOOLCHAIN shadows.
@@ -345,11 +344,11 @@ jobs:
         if: steps.release-pr.outputs.prs_created == 'true'
         shell: bash
         env:
-          BRANCH: ${{ fromJSON(steps.release-pr.outputs.pr).head_branch }}
+          RELEASE_PR: ${{ steps.release-pr.outputs.pr }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$BRANCH" == release-plz-* ]]
-          git fetch --no-tags origin "refs/heads/$BRANCH"
+          branch=$(jq -er '.head_branch | strings | select(startswith("release-plz-"))' <<< "$RELEASE_PR")
+          git fetch --no-tags origin "refs/heads/$branch"
           head=$(git rev-parse FETCH_HEAD)
           # Never run Cargo on a contributor's edit to the release branch.
           gh api "repos/$GITHUB_REPOSITORY/commits/$head" | jq -e --arg base "$GITHUB_SHA" '
@@ -365,4 +364,4 @@ jobs:
             createCommitOnBranch(input:{branch:{repositoryNameWithOwner:$repo,branchName:$branch},expectedHeadOid:$head,
               message:{headline:"chore(release): sync fuzz workspace lockfile"},
               fileChanges:{additions:[{path:"fuzz/Cargo.lock",contents:$lock}]}}) { commit { oid } }
-          }' -f repo="$GITHUB_REPOSITORY" -f branch="$BRANCH" -f head="$head" -f lock="$(base64 -w0 fuzz/Cargo.lock)"
+          }' -f repo="$GITHUB_REPOSITORY" -f branch="$branch" -f head="$head" -f lock="$(base64 -w0 fuzz/Cargo.lock)"
