@@ -20,6 +20,9 @@
 //! connection; byte bounds and raw-wire validation apply on decode and emission.
 //! The enforced rules are documented on each item.
 //!
+//! The Cargo package version is independent of the wire version negotiated by
+//! [`negotiate_version`]. Opt-in candidate features are still experimental.
+//!
 //! [contributor guide]: https://github.com/tinkle-org/syntra-rs/blob/main/CONTRIBUTING.md#schema-and-generated-code
 //! [connection guide]: https://github.com/tinkle-org/syntra-rs/blob/main/CONNECTION.md
 

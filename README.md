@@ -9,8 +9,9 @@ The `syntra_core::secure_channel` module owns cryptographic state, separate from
 runtime scheduling and socket policy. Encryption is integral to the protocol. See
 [CONNECTION.md](CONNECTION.md) for current architecture and embedding boundaries.
 
-The implementation is experimental and distributed as release-candidate crates.
-No formal conformance or independent security-review verdict is claimed.
+The implementation remains experimental. Cargo package versions are separate
+from the Syntra wire version. No formal conformance or independent
+security-review verdict is claimed.
 `syntra-rs` owns its wire contract. The historical Protobuf schema from this
 repository's `b99f56b` revision is in [`proto/syntra/v1`](proto/syntra/v1).
 `syntra_core::proto` exposes its prost types, including `Frame`, `RpcRequest`,
@@ -73,8 +74,10 @@ For downstream native TCP use, depend on `syntra-net` with `default-features = f
 and `features = ["tcp"]` when the application owns a Tokio runtime, or select
 `features = ["managed"]` for the library-owned runtime/reconnect lifecycle.
 See the [package README](crates/syntra-net/README.md) for the dependency declaration,
-security inputs, and native/WASM boundaries. Pin compatible
-RC versions together when also using core/runtime types directly.
+security inputs, and native/WASM boundaries. Once the `1.0.0` crates are
+available on crates.io, use `1.0.0` for `syntra-net` and any direct
+`syntra-core` or `syntra-runtime` dependencies. If you remain on a release
+candidate, keep those direct dependencies on the same RC version.
 For `syntra-ws` callers, [Dial and call](#dial-and-call) shows the `syntra-net`
 connection inputs and explicit shutdown; changing the dependency name alone is not enough.
 
