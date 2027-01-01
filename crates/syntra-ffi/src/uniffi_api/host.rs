@@ -1407,8 +1407,9 @@ impl TcpHost {
     /// Non-blocking notification enqueue on one live generation. Safe from any
     /// thread without entering the async executor or blocking on internal locks.
     /// Returns ResourceExhausted when the writer queue is full or peer lookup,
-    /// connection state, or emission fencing is momentarily contended, and Closed
-    /// once closing, fenced, or gone. Success is not proof of peer receipt.
+    /// connection state, or emission fencing is momentarily contended. Returns
+    /// Closed before the host publishes the peer in `peer_ids`, or once the peer
+    /// is closing, fenced, or gone. Success is not proof of peer receipt.
     pub fn try_notify(&self, peer_id: u64, payload: Vec<u8>) -> Result<(), TransportError> {
         let (host, stop) = {
             let targets = match self.targets.try_lock() {

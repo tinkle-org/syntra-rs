@@ -670,7 +670,7 @@ fn accept_peer_not_starved_by_blocked_admit_and_high_connection_limit() {
 }
 
 /// Verifies `TcpHost::try_notify` delivers notifications without `blocking()`, reports
-/// `ResourceExhausted` when the writer queue is full, and `Closed` after disconnect.
+/// `ResourceExhausted` under backpressure, and `Closed` after disconnect.
 #[test]
 fn try_notify_delivers_nonblocking_and_rejects_when_closed() {
     let f = Fixture::with_limits(
@@ -683,18 +683,34 @@ fn try_notify_delivers_nonblocking_and_rejects_when_closed() {
         4,
     );
     let (client, peer) = f.connect(ChannelMode::Returning, b"loopback");
-    f.host
-        .try_notify(peer.peer_id(), b"push-1".to_vec())
-        .unwrap();
+    let peer_id = peer.peer_id();
+    // The client can receive Ready before the listener publishes the notification target.
+    let deadline = Instant::now() + WAIT;
+    while !f.host.peer_ids().contains(&peer_id) {
+        assert!(
+            Instant::now() < deadline,
+            "host did not publish peer {peer_id}"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    loop {
+        match f.host.try_notify(peer_id, b"push-1".to_vec()) {
+            Ok(()) => break,
+            Err(TransportError::ResourceExhausted) if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => panic!("could not enqueue first notification for peer {peer_id}: {err:?}"),
+        }
+    }
     let note = client.next_notification(1500, Cancellation::new()).unwrap();
     assert_eq!(note.payload.as_deref(), Some(b"push-1".as_slice()));
 
-    // Without reading from the client, saturating the loopback buffer and
-    // writer_capacity=1 queue causes try_notify to fail immediately with ResourceExhausted.
+    // Stop reading from the client and push until the nonblocking path reports
+    // backpressure. The runtime unit test checks writer capacity in isolation.
     let chunk = vec![0x5a; 32 * 1024];
     let mut exhausted = false;
     for _ in 0..512 {
-        match f.host.try_notify(peer.peer_id(), chunk.clone()) {
+        match f.host.try_notify(peer_id, chunk.clone()) {
             Ok(()) => {}
             Err(TransportError::ResourceExhausted) => {
                 exhausted = true;
@@ -708,9 +724,9 @@ fn try_notify_delivers_nonblocking_and_rejects_when_closed() {
         "expected try_notify to return ResourceExhausted when writer queue fills"
     );
 
-    f.host.disconnect(peer.peer_id(), JOIN_MS).unwrap();
+    f.host.disconnect(peer_id, JOIN_MS).unwrap();
     assert!(matches!(
-        f.host.try_notify(peer.peer_id(), b"after-close".to_vec()),
+        f.host.try_notify(peer_id, b"after-close".to_vec()),
         Err(TransportError::Closed)
     ));
     client.close().unwrap();
