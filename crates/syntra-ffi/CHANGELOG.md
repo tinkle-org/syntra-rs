@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0](https://github.com/tinkle-org/syntra-rs/compare/syntra-ffi-v1.0.0-rc.12...syntra-ffi-v1.0.0) - 2027-01-01
+
+### Fixed
+
+- *(release)* handle yanked prerelease baseline dependency ([#101](https://github.com/tinkle-org/syntra-rs/pull/101))
+- *(deps)* consolidate dependency updates and clear scheduled audit ([#97](https://github.com/tinkle-org/syntra-rs/pull/97))
+
 ## [1.0.0-rc.12](https://github.com/tinkle-org/syntra-rs/compare/syntra-ffi-v1.0.0-rc.11...syntra-ffi-v1.0.0-rc.12) - 2026-12-08
 
 ### Added

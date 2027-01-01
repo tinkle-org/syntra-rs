@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0](https://github.com/tinkle-org/syntra-rs/compare/syntra-runtime-v1.0.0-rc.12...syntra-runtime-v1.0.0) - 2027-01-01
+
+### Fixed
+
+- *(release)* handle yanked prerelease baseline dependency ([#101](https://github.com/tinkle-org/syntra-rs/pull/101))
+
 ## [1.0.0-rc.12](https://github.com/tinkle-org/syntra-rs/compare/syntra-runtime-v1.0.0-rc.11...syntra-runtime-v1.0.0-rc.12) - 2026-12-08
 
 ### Added
