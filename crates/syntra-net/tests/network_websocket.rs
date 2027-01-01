@@ -570,7 +570,7 @@ fn ws_wss_shared_admission_waiter_survives_same_listener_join() {
             .value,
             vec![7]
         );
-        assert_eq!(server.status().ready, 1);
+        until(|| server.status().ready == 1);
         drop(other);
         shutdown(&mut network);
         assert_eq!(admission.available(), 2);
@@ -599,8 +599,11 @@ fn slow_ws_upgrade_or_tls_does_not_serialize_other_handshakes() {
             secure.then(|| provider.clone()),
         );
         ready(&client);
-        assert_eq!(server.status().admitted, 2);
-        assert_eq!(server.status().ready, 1);
+        // Client readiness can be published before the server updates its status.
+        until(|| {
+            let status = server.status();
+            status.admitted == 2 && status.ready == 1
+        });
         drop(slow);
         shutdown(&mut network);
         assert_eq!(admission.available(), 2);
