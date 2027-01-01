@@ -1,0 +1,21 @@
+crates/syntra-net/tests/wss.rs
+  s_995fea56074d1f::t_f3e641442abae1 2
+crates/syntra-net/tests/network_websocket.rs
+  s_995fea56074d1f::t_f3e641442abae1 573,602-606
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ce1c8f55fa7b66f863f4d7804d4bf86133631165",
+  "prompts": {},
+  "sessions": {
+    "s_995fea56074d1f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d302d0951ffeTqxkFwECYxc84I",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "oscarlaw <oscarlaw2010@gmail.com>"
+    }
+  }
+}
