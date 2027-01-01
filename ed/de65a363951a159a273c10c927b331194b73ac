@@ -1,0 +1,21 @@
+fuzz/Cargo.lock
+  s_995fea56074d1f::t_5add4b297b6a2b 268,270,688,690,697,699,706,708
+Cargo.lock
+  s_995fea56074d1f::t_909a33aed97cb7 540,542
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "edde65a363951a159a273c10c927b331194b73ac",
+  "prompts": {},
+  "sessions": {
+    "s_995fea56074d1f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d302d0951ffeTqxkFwECYxc84I",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "oscarlaw <oscarlaw2010@gmail.com>"
+    }
+  }
+}
