@@ -1,0 +1,19 @@
+README.md
+  s_995fea56074d1f::t_e20e6758addc83 12-14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b37373bd06dcd4bd7ee91d14ca302b5a7e5662b6",
+  "prompts": {},
+  "sessions": {
+    "s_995fea56074d1f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d302d0951ffeTqxkFwECYxc84I",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "oscarlaw <oscarlaw2010@gmail.com>"
+    }
+  }
+}
