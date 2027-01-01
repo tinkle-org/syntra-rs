@@ -1,0 +1,35 @@
+crates/syntra-net/Cargo.toml
+  s_995fea56074d1f::t_58a487992dc9cb 36-37
+crates/syntra-runtime/Cargo.toml
+  s_995fea56074d1f::t_58a487992dc9cb 22,46
+README.md
+  s_995fea56074d1f::t_58a487992dc9cb 12-13
+crates/syntra-core/src/lib.rs
+  s_995fea56074d1f::t_58a487992dc9cb 23-25
+crates/syntra-integration/Cargo.toml
+  s_995fea56074d1f::t_58a487992dc9cb 20-21,23
+Cargo.toml
+  s_995fea56074d1f::t_58a487992dc9cb 20
+crates/syntra-ffi/Cargo.toml
+  s_995fea56074d1f::t_58a487992dc9cb 43-45
+Cargo.lock
+  s_995fea56074d1f::t_a5a66aa43638c6 1860,1880,1896,1909,1936
+fuzz/Cargo.lock
+  s_995fea56074d1f::t_9ca909a6e3e157 815,843
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "527a85d7790c5e2bf030a075b3df968e8ec4f355",
+  "prompts": {},
+  "sessions": {
+    "s_995fea56074d1f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d302d0951ffeTqxkFwECYxc84I",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "oscarlaw <oscarlaw2010@gmail.com>"
+    }
+  }
+}
