@@ -25,12 +25,3 @@ publish_timeout = "10m"
 pr_labels = ["release"]
 pr_branch_prefix = "release-plz-"
 dependencies_update = false
-
-[[package]]
-name = "syntra-net"
-# The published rc.12 cannot resolve native-enrollment: it requires yanked
-# serde =1.0.229. Keep checking the other features until a new baseline is
-# published, then remove this override to check native-enrollment again.
-semver_check_features = [
-    ["default", "cross-carrier-candidate", "http", "managed", "media", "proxy", "reconnect", "tcp", "tls-rustls", "websocket"],
-]
