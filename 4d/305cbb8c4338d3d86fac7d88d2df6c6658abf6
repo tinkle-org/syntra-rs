@@ -1,0 +1,26 @@
+crates/syntra-net/Cargo.toml
+  s_995fea56074d1f::t_677ebce07532db 53
+release-plz.toml
+  s_995fea56074d1f::t_9abd1db13fdcab 28-36
+scripts/tests/test_release_workflow.py
+  s_995fea56074d1f::t_4b157f72f717fc 123-147
+.github/workflows/release-plz.yml
+  s_995fea56074d1f::t_4b157f72f717fc 347,350-351,367
+  s_995fea56074d1f::t_677ebce07532db 11-12
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "4d305cbb8c4338d3d86fac7d88d2df6c6658abf6",
+  "prompts": {},
+  "sessions": {
+    "s_995fea56074d1f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d302d0951ffeTqxkFwECYxc84I",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "oscarlaw <oscarlaw2010@gmail.com>"
+    }
+  }
+}
