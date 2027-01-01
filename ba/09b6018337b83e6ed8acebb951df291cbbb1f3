@@ -1,0 +1,21 @@
+.github/workflows/codeql.yml
+  s_995fea56074d1f::t_e2ec2145ef0f39 36,40
+.github/dependabot.yml
+  s_995fea56074d1f::t_d11912eb5e12d8 16-19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "ba09b6018337b83e6ed8acebb951df291cbbb1f3",
+  "prompts": {},
+  "sessions": {
+    "s_995fea56074d1f": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d302d0951ffeTqxkFwECYxc84I",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "oscarlaw <oscarlaw2010@gmail.com>"
+    }
+  }
+}
