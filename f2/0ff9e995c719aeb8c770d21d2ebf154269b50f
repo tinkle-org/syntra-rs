@@ -1,0 +1,21 @@
+release-plz.toml
+  s_f5a3290fc6b177::t_936f5c61e61a1a 28-36
+README.md
+  s_f5a3290fc6b177::t_936f5c61e61a1a 77-80
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "f20ff9e995c719aeb8c770d21d2ebf154269b50f",
+  "prompts": {},
+  "sessions": {
+    "s_f5a3290fc6b177": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d30a57254ffe99n99sC43sghou",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "oscarlaw <oscarlaw2010@gmail.com>"
+    }
+  }
+}
